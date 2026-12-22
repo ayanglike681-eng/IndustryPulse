@@ -25,3 +25,9 @@ report/
 .vscode/
 .idea/
 .DS_Store
+
+# 本机工作记录与实验行情缓存
+.workbuddy/
+experiments/migration_rb/data/
+*.db-wal
+*.db-shm

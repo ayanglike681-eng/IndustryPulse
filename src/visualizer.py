@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """可视化: 状态迁移时间轴 (Plotly)."""
+from pathlib import Path
+
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -65,7 +67,7 @@ def plot_state_timeline(df_monthly: pd.DataFrame, output_path: str) -> str:
     )
 
     fig.update_layout(
-        title="新能源行业景气度与周期状态 (2020-2026)",
+        title="行业周期状态 · 仅供内部研究",
         height=620, hovermode="x unified",
         showlegend=True,
     )
@@ -79,8 +81,6 @@ def plot_state_timeline(df_monthly: pd.DataFrame, output_path: str) -> str:
 
 
 class Visualizer:
-    """仪表盘组装 (CLI 兼容)."""
-
     def __init__(self, cfg: dict):
         self.cfg = cfg
 
@@ -88,5 +88,4 @@ class Visualizer:
         return plot_state_timeline(df_monthly, output_path)
 
     def build_dashboard(self, features, validation_result, args) -> str:
-        out = f"{args.output}industry_pulse_{args.industry}_{args.end.replace('-', '')}.html"
-        return plot_state_timeline(features, out)
+        return plot_state_timeline(features, str(Path(args.output) / "state_timeline.html"))

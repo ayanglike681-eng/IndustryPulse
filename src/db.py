@@ -16,8 +16,18 @@ import pandas as pd
 class Database:
     """SQLite 连接与读写封装."""
 
-    def __init__(self, db_path: str):
+    def __init__(self, db_path: str, *, read_only: bool = False):
         self.db_path = db_path
+        if read_only:
+            # 已封存的 WAL 库可能位于只读目录。immutable 禁止建旁文件，
+            # 但会跳过日志恢复，故有未合并日志时不能按静态快照打开。
+            path = Path(db_path).resolve()
+            for suffix in ("-wal", "-journal"):
+                journal = Path(str(path) + suffix)
+                if journal.exists() and journal.stat().st_size:
+                    raise RuntimeError(f"数据库仍有日志，请使用已完成检查点的独立快照：{path}")
+            self.conn = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
+            return
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(db_path)
         self.conn.execute("PRAGMA journal_mode=WAL;")
@@ -85,6 +95,24 @@ class Database:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY date, code"
         return pd.read_sql(sql, self.conn, params=params)
+
+    def load_market_prices(self) -> pd.DataFrame:
+        """转换为状态机与验证器共用的日行情格式。"""
+        prices = self.load_prices().rename(columns={
+            "date": "trade_date", "code": "symbol", "close": "close_price"
+        })
+        if prices.empty:
+            raise ValueError("daily_prices 为空，无法验证")
+        prices["trade_date"] = pd.to_datetime(prices["trade_date"])
+        return prices
+
+    def load_monthly(self) -> pd.DataFrame:
+        """读取已保存的月度状态，不重算或写回。"""
+        monthly = self.load_state().rename(columns={"date": "trade_date"})
+        if monthly.empty:
+            raise ValueError("industry_state 为空，请使用包含月度状态的归档库")
+        monthly["trade_date"] = pd.to_datetime(monthly["trade_date"])
+        return monthly
 
     def load_financials(self) -> pd.DataFrame:
         return pd.read_sql(

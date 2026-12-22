@@ -1,6 +1,6 @@
 # IndustryPulse 依赖
 akshare>=1.12.0          # A股行情/财务/宏观数据采集
-pandas>=2.0.0             # 数据处理
+pandas>=2.2.0             # 数据处理
 numpy>=1.24.0             # 数值计算
 plotly>=5.18.0            # 交互式仪表盘
 statsmodels>=0.14.0       # 统计检验/半马尔可夫估计

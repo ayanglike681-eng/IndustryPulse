@@ -1,74 +1,45 @@
-# -*- coding: utf-8 -*-
-"""indicators 模块单元测试骨架."""
-import numpy as np
+"""用确定性输入检查冻结引擎。"""
+from pathlib import Path
+import unittest
+
 import pandas as pd
-import pytest
+import yaml
 
-from src.indicators import IndustryStateMachine
-
-
-@pytest.fixture
-def machine():
-    cfg = {
-        "data": {"db_path": ":memory:"},
-        "indicators": {
-            "csad": {"window": 5, "detrend": False},
-            "phi": {"source": "credit_spread"},
-            "vix": {"proxy": "ivix"},
-        },
-        "health_score": {
-            "momentum_score": {"accel": 1, "decel": -1},
-            "dispersion_score": {"high_quantile": 0.8, "low_quantile": 0.2},
-            "credit_score": {"tight_quantile": 0.8, "loose_quantile": 0.2},
-        },
-        "state_machine": {
-            "EXPANSION": {"score_range": [2, 3], "strategy": ""},
-            "OVERHEAT": {"score_range": [0, 1], "strategy": ""},
-            "CONTRACTION": {"score_range": [-2, -1], "strategy": ""},
-            "BOTTOMING": {"score_range": [-3, 0], "strategy": ""},
-            "semi_markov": {"duration_model": "weibull", "min_state_hold": 3},
-        },
-    }
-    return IndustryStateMachine(cfg)
+from src.indicators import IndustryStateMachine, calculate_csad
 
 
-def test_csad_low_when_stocks_move_together(machine):
-    """同涨同跌 → CSAD 低."""
-    n_days, n_stocks = 30, 10
-    common_shock = np.random.normal(0.01, 0.01, n_days)
-    # 全行业同向 (共识强) → CSAD 应很低
-    returns = pd.DataFrame(
-        np.tile(common_shock.reshape(-1, 1), (1, n_stocks))
-        + np.random.normal(0, 0.001, (n_days, n_stocks)),
-        index=pd.date_range("2024-01-01", periods=n_days),
-    )
-    csad = machine.calculate_csad(returns)
-    assert (csad.dropna() < 0.05).all()
+class IndicatorTests(unittest.TestCase):
+    def setUp(self):
+        cfg = yaml.safe_load((Path(__file__).parents[1] / "config.yaml").read_text(encoding="utf-8"))
+        cfg["data"]["db_path"] = ":memory:"
+        self.machine = IndustryStateMachine(cfg)
+        self.addCleanup(self.machine.db.close)
 
+    def test_csad(self):
+        prices = pd.DataFrame({
+            "trade_date": pd.date_range("2024-01-01", periods=3).repeat(2),
+            "symbol": ["a", "b"] * 3,
+            "close_price": [100, 200, 110, 220, 121, 198],
+        })
+        result = calculate_csad(prices)
+        self.assertEqual(result["num_stocks"].tolist(), [2, 2])
+        self.assertAlmostEqual(result["csad"].iloc[0], 0)
+        self.assertAlmostEqual(result["csad"].iloc[1], 0.1)
 
-def test_csad_high_when_stocks_diverge(machine):
-    """个股分化 → CSAD 高."""
-    n_days, n_stocks = 30, 10
-    returns = pd.DataFrame(
-        np.random.normal(0, 0.05, (n_days, n_stocks)),
-        index=pd.date_range("2024-01-01", periods=n_days),
-    )
-    csad = machine.calculate_csad(returns)
-    assert csad.dropna().mean() > 0.01
+    def test_boundaries(self):
+        self.assertEqual([self.machine._raw_state(x) for x in range(-3, 4)], [
+            "BOTTOMING", "CONTRACTION", "CONTRACTION", "OVERHEAT",
+            "OVERHEAT", "EXPANSION", "EXPANSION",
+        ])
 
+    def test_three_month_hold(self):
+        scores = pd.Series([2, -1, -1, -1, 3, 3, 3])
+        self.assertEqual(self.machine._classify_with_smoothing(scores).tolist(),
+                         ["EXPANSION"] * 3 + ["CONTRACTION"] * 3 + ["EXPANSION"])
 
-def test_classify_state_boundaries(machine):
-    """健康度边界映射四状态."""
-    scores = pd.Series([3, 1, -1, -3], name="health_score")
-    states = machine.classify_state(scores)
-    assert list(states) == ["EXPANSION", "OVERHEAT", "CONTRACTION", "BOTTOMING"]
-
-
-def test_quantile_score_direction(machine):
-    """分位数打分方向正确."""
-    s = pd.Series([0, 1, 2, 3, 4, 5] * 10)
-    # 低于 low_q → +1, 高于 high_q → -1 (invert)
-    low_score = machine._quantile_score(-1, s, 0.2, 0.8, invert=True)
-    high_score = machine._quantile_score(100, s, 0.2, 0.8, invert=True)
-    assert low_score == -1   # CSAD 低 → 好 (+1) 再 invert? 见实现
-    assert high_score == 1
+    def test_expanding_scores(self):
+        daily = pd.DataFrame({"csad": [2] * 11 + [1, 3], "phi": [2] * 11 + [3, 1]},
+                             index=pd.date_range("2020-01-01", periods=13, freq="MS"))
+        result = self.machine.align_to_monthly(daily)
+        self.assertEqual(result["dispersion_score"].tolist(), [0] * 11 + [1, -1])
+        self.assertEqual(result["credit_score"].tolist(), [0] * 11 + [-1, 1])

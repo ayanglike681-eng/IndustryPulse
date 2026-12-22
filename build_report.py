@@ -10,29 +10,21 @@
   图D L15 ballot tally  → 验证四维可信度
 """
 import json
-import os
 import sys
 from pathlib import Path
 
 import yaml
-import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from src.indicators import IndustryStateMachine
 from src.report_generator import calculate_state_duration_stats
 from src.db import Database
 
 
 def load_monthly():
-    """复用库内行情, 重算月度状态."""
-    cfg = yaml.safe_load(open("config.yaml", encoding="utf-8"))
-    db_path = cfg["data"]["db_path"]
-    _r = Database(db_path)
-    prices = _r.load_prices()
-    _r.close()
-    prices = prices.rename(columns={"date": "trade_date", "code": "symbol", "close": "close_price"})
-    prices["trade_date"] = pd.to_datetime(prices["trade_date"])
-    return IndustryStateMachine(cfg).run(price_df=prices), cfg
+    """读取归档月度状态，不调用会写库的状态机。"""
+    cfg = yaml.safe_load(Path("config.yaml").read_text(encoding="utf-8"))
+    with Database(cfg["data"]["db_path"], read_only=True) as db:
+        return db.load_monthly(), cfg
 
 
 def build_data(monthly, cfg=None):
@@ -87,12 +79,17 @@ def build_kpi(lang, d):
     health = f"{d['cur_health']:+d}" if d["cur_health"] != 0 else "0"
     csad = f"{d['cur_csad']:.4f}"
     hold = d["cur_hold"]
+    growth = d.get("revenue_growth")
+    growth_text = f"{growth:+.1f}%" if growth is not None else "N/A"
+    coverage = d.get("revenue_coverage", "0")
+    fraction = d.get("coverage_fraction", 0)
+    period = d.get("revenue_period", "")
     if lang == "zh":
         return [
             ["当前状态", f"{st} {zh_name}", abbr, 0.85],
             ["健康度指数", "三维度打分 momentum+dispersion+credit", health, 1.0],
             ["行业分化度", "CSAD 横截面绝对离散度", csad, 0.3],
-            ["营收增速", "行业等权最新季报同比 (同花顺)", "+44%", 0.88],
+            ["营收增速", f"{period} 同比均值 · 覆盖 {coverage} 家", growth_text, fraction],
             ["状态持续", f"截至 {d['cur_month']}", f"{hold}月", min(hold / 9, 1.0)],
             ["置换显著性", "CSAD 信号非随机噪音", "p<0.0001", 1.0],
         ]
@@ -100,7 +97,7 @@ def build_kpi(lang, d):
         ["Current state", f"{st} · {en_name}", abbr, 0.85],
         ["Health index", "momentum + dispersion + credit", health, 1.0],
         ["Dispersion", "CSAD cross-sectional abs. deviation", csad, 0.3],
-        ["Revenue growth", "equal-weight latest quarterly YoY (THS)", "+44%", 0.88],
+        ["Revenue growth", f"{period} YoY · {coverage} firms", growth_text, fraction],
         ["State duration", f"as of {d['cur_month']}", f"{hold}mo", min(hold / 9, 1.0)],
         ["Permutation sig.", "CSAD signal non-random", "p<0.0001", 1.0],
     ]
@@ -111,9 +108,9 @@ TEXT = {
         "topbar_l": "INDUSTRYPULSE / PORCELAIN",
         "topbar_r": "行业景气度与周期状态 · 2020-2026",
         "h1": "新能源行业，现在处于周期哪个位置？",
-        "dek": "整合 30 家上市公司的分化度、信用环境与价格动量，用四状态机定位行业周期。",
+        "dek": "整合 30 家上市公司的分化度、信用环境与营收动量，用四状态机定位行业周期。",
         "meta_n": "80 个月度状态观测",
-        "meta_d": "CSAD 分化度 · Phi 信用利差 · 价格动量<br><b>滚动历史分位数，排除 look-ahead bias</b>",
+        "meta_d": "CSAD 分化度 · Phi 信用利差 · 营收动量<br><b>滚动历史分位数，财报按报告期对齐</b>",
         "flow": [["数据形状", 40], ["指标", 236], ["状态", 420], ["判断", 580]],
         "glance_h2": "AT A GLANCE",
         "glance_ex": "四张图回答：行业分化多大？健康度怎么走？状态怎么分布？信号可信吗？",
@@ -129,8 +126,8 @@ TEXT = {
         "cell_d_claim": "验证四维可信度",
         "cell_d_micro": "ONE TICK = 1% · 各维度独立 0-100",
         "cell_d_src": "L15 BALLOT TALLY · 多方法证据评级",
-        "rail_h2": "投资判断起点",
-        "rail_intro": "PE/VC 合伙人不要三个分散图表，要一个“现在能不能投”的判断。状态机把三维度融合成 -3~+3 健康度。",
+        "rail_h2": "归档研究说明",
+        "rail_intro": "本页仅供内部诊断，不对外输出 PE/VC 周期建议。健康度由三个维度的分数相加得到。",
         "legend": [["主数据", "hero"], ["辅助数据", "aux"], ["空值/背景", "empty"], ["参考线", "ideal"]],
         "warn": "状态机是周期描述工具，非事件预测工具。",
         "warn_s": "CSAD 信号非随机（置换 p<0.0001），但状态-事件时点对应弱，价值在 regime 识别。",
@@ -142,9 +139,9 @@ TEXT = {
         "topbar_l": "INDUSTRYPULSE / PORCELAIN",
         "topbar_r": "INDUSTRY CYCLE STATE · 2020-2026",
         "h1": "Where does new energy sit in its cycle?",
-        "dek": "Dispersion, credit environment and price momentum across 30 listed firms, fused into a four-state cycle machine.",
+        "dek": "Dispersion, credit environment and revenue momentum across 30 listed firms, fused into a four-state cycle machine.",
         "meta_n": "80 monthly state observations",
-        "meta_d": "CSAD dispersion · Phi credit spread · price momentum<br><b>Rolling historical quantiles, no look-ahead bias</b>",
+        "meta_d": "CSAD dispersion · Phi credit spread · revenue momentum<br><b>Expanding quantiles, financials aligned by reporting period</b>",
         "flow": [["SHAPE", 40], ["METRIC", 236], ["STATE", 420], ["CALL", 580]],
         "glance_h2": "AT A GLANCE",
         "glance_ex": "Four charts: how dispersed? where is health? how are states distributed? how trustworthy?",
@@ -160,8 +157,8 @@ TEXT = {
         "cell_d_claim": "Validation confidence, four axes",
         "cell_d_micro": "ONE TICK = 1% · independent 0-100",
         "cell_d_src": "L15 BALLOT TALLY · multi-method evidence",
-        "rail_h2": "A STARTING POINT",
-        "rail_intro": "PE/VC partners don't want three scattered charts — they want one call on whether to invest now. The machine fuses three axes into a -3~+3 health score.",
+        "rail_h2": "RESEARCH ARCHIVE",
+        "rail_intro": "For internal research only. This experimental model provides no PE/VC investment guidance.",
         "legend": [["Primary", "hero"], ["Secondary", "aux"], ["Empty / bg", "empty"], ["Reference", "ideal"]],
         "warn": "The state machine describes cycles — it does not predict event timing.",
         "warn_s": "CSAD signal is non-random (permutation p<0.0001), but state-event correspondence is weak; value lies in regime identification.",
@@ -511,24 +508,46 @@ def render_to_html(lang, d):
     return raw
 
 
-def main():
-    os.makedirs("report", exist_ok=True)
-    print("=" * 60)
-    print("Lieflat R09 报告生成 (中英文对照, Porcelain 色系)")
-    print("=" * 60)
-    monthly, cfg = load_monthly()
-    print(f"月度状态数: {len(monthly)}")
-    d = build_data(monthly, cfg)
-    print(f"当前: {d['cur_state']} 健康度 {d['cur_health']} ({d['cur_month']}) · {d['badge']}")
+def revenue_snapshot(cfg):
+    """展示样本截止日内最近报告期的等权均值及实际覆盖数。"""
+    with Database(cfg["data"]["db_path"], read_only=True) as db:
+        if not db.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='financials'"
+        ).fetchone():
+            return {}
+        fin = db.load_financials()
+    if "revenue_growth" not in fin:
+        return {}
+    valid = fin.loc[fin["report_date"] <= cfg["data"]["end_date"]].dropna(subset=["revenue_growth"])
+    if valid.empty:
+        return {}
+    period = valid["report_date"].max()
+    latest = valid.loc[valid["report_date"] == period]
+    covered = latest["code"].nunique()
+    total = len(cfg["industry"]["stock_pool"])
+    return {
+        "coverage_fraction": covered / total if total else 0,
+        "revenue_growth": latest["revenue_growth"].mean(),
+        "revenue_period": period[:7],
+        "revenue_coverage": f"{covered}/{total}",
+    }
 
-    for lang in ["zh", "en"]:
-        html = render(lang, d)
-        # render 用 .format 注入, JS 的 {{ }} 已还原为 { }, 直接写
-        out = f"report/industrypulse_新能源_20260818.{lang}.html"
-        with open(out, "w", encoding="utf-8") as f:
-            f.write(html)
-        print(f"[OK] {lang.upper()}: {out}")
-    print("\n双击打开 HTML 即可查看 (需联网加载字体).")
+
+def write_dashboards(monthly, cfg, output):
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    d = build_data(monthly, cfg)
+    d.update(revenue_snapshot(cfg))
+    stem = f"industrypulse_{cfg['industry']['name']}_{cfg['data']['end_date'].replace('-', '')}"
+    for lang in ("zh", "en"):
+        path = output / f"{stem}.{lang}.html"
+        path.write_text(render(lang, d), encoding="utf-8")
+        print(f"[OK] {lang.upper()}: {path}")
+
+
+def main():
+    monthly, cfg = load_monthly()
+    write_dashboards(monthly, cfg, "report")
 
 
 if __name__ == "__main__":

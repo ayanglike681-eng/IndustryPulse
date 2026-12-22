@@ -257,7 +257,8 @@ def transition_lead(monthly: pd.DataFrame, events=None) -> dict:
 
 
 def misjudgment_rate(monthly: pd.DataFrame, events=None) -> dict:
-    """单边误判率 (针对"应转 CONTRACTION"事件):
+    """rev_mom_v1 冻结算法。保留所有含 CON 的非待定事件（含 CON->OVH）。
+    目标为收缩的诊断值见 target_con_misjudgment_rate，不能替换本函数参与红线。
     - CON 漏报: 事件后 12 月内未出现 CONTRACTION
     - OVH 迟滞: 事件月起连续停留 OVERHEAT 的月数
     """
@@ -287,6 +288,13 @@ def misjudgment_rate(monthly: pd.DataFrame, events=None) -> dict:
         "mean_ovh_lag": float(np.mean(lags)) if lags else None,
         "max_ovh_lag": max(lags) if lags else None,
     }
+
+
+def target_con_misjudgment_rate(monthly: pd.DataFrame, events=None) -> dict:
+    """仅统计目标为收缩的事件。结果只供核对，不参与冻结验收。"""
+    events = EVENTS if events is None else events
+    targets = [e for e in events if _target_state(e["expected"]) == "CONTRACTION"]
+    return misjudgment_rate(monthly, targets)
 
 
 def stability_metrics(monthly: pd.DataFrame, cfg: dict) -> dict:
@@ -418,6 +426,7 @@ class Validator:
         # 红线判定与冻结基线只用 core 事件; 扩充锚点仅作补充评估
         core = core_events(self.cfg)
         all_ev = load_events(self.cfg)
+        ext = [e for e in all_ev if e.get("tier") == "extended"]
         so = segmented_oos(monthly, self.cfg, core)
         mj = misjudgment_rate(monthly, core)
         st = stability_metrics(monthly, self.cfg)
@@ -427,9 +436,12 @@ class Validator:
             "backtest": strategy_backtest(prices, monthly),
             "transition_lead": transition_lead(monthly, core),
             "misjudgment": mj,
+            "target_con_diagnostic": target_con_misjudgment_rate(monthly, core),
             "stability": st,
             "segmented_oos": so,
             "redline": redline_verdict(so, mj, st, self.cfg),
-            "extended_events": [e for e in all_ev if e.get("tier") == "extended"],
+            "extended_events": ext,
+            "extended_event_result": event_validation(monthly, ext) if ext else None,
+            "extended_transition_lead": transition_lead(monthly, ext) if ext else None,
             "blank_window": blank_window_false_alarm(monthly, all_ev, self.cfg),
         }

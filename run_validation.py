@@ -6,23 +6,15 @@
 输出 validation_report.md: 主 KPI(周期描述/稳定性/误报控制) + 辅 KPI(交易对照)
                             + 口径元信息 + 分段 OOS + 验收红线 + 禁区声明.
 """
-import os
 import sys
 from pathlib import Path
 
 import yaml
-import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from src.db import Database
-from src.validator import (
-    event_validation, permutation_test, strategy_backtest,
-    transition_lead, misjudgment_rate, stability_metrics,
-    segmented_oos, redline_verdict,
-    load_events, core_events, blank_window_false_alarm,
-)
-
+from src.validator import Validator
 import plotly.graph_objects as go
 
 
@@ -38,37 +30,27 @@ def _fmt(x, pct=False, sign=False):
 
 
 def main():
-    cfg = yaml.safe_load(open("config.yaml", encoding="utf-8"))
+    cfg = yaml.safe_load(Path("config.yaml").read_text(encoding="utf-8"))
+    with Database(cfg["data"]["db_path"], read_only=True) as db:
+        prices = db.load_market_prices()
+        monthly = db.load_monthly()
+    result = Validator(cfg).run(prices, monthly)
+    write_validation_report(cfg, result, "report")
+
+
+def write_validation_report(cfg, result, output):
+    """命令行与独立验证入口共用同一组指标和报告。"""
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
     val = cfg["validation"]
-    os.makedirs("report", exist_ok=True)
-    db = Database(cfg["data"]["db_path"])
-
-    prices = db.load_prices()
-    prices = prices.rename(columns={"date": "trade_date", "code": "symbol", "close": "close_price"})
-    prices["trade_date"] = pd.to_datetime(prices["trade_date"])
-
-    state_df = db.load_state()
-    db.close()
-    monthly = state_df.rename(columns={"date": "trade_date"})
-    monthly["trade_date"] = pd.to_datetime(monthly["trade_date"])
-
-    # ---- 计算全部指标 ----
-    # 冻结基线 (core 事件): 红线判定与主 KPI 与 rev_mom_v1 冻结时一致, 不回改
-    core = core_events(cfg)
-    all_ev = load_events(cfg)
-    ext = [e for e in all_ev if e.get("tier") == "extended"]
-    ev = event_validation(monthly, core)
-    perm = permutation_test(prices, monthly, n_perm=100)
-    bt = strategy_backtest(prices, monthly)
-    tl = transition_lead(monthly, core)
-    mj = misjudgment_rate(monthly, core)
-    st = stability_metrics(monthly, cfg)
-    so = segmented_oos(monthly, cfg, core)
-    rl = redline_verdict(so, mj, st, cfg)
-    # 补充评估 (不参与红线): 内生指标拐点对照(同源循环) + 空窗误报记账
-    ev_ext = event_validation(monthly, ext) if ext else None
-    tl_ext = transition_lead(monthly, ext) if ext else None
-    bw = blank_window_false_alarm(monthly, all_ev, cfg)
+    ev, perm, bt = result["event"], result["permutation"], result["backtest"]
+    tl, mj = result["transition_lead"], result["misjudgment"]
+    diagnostic = result["target_con_diagnostic"]
+    st, so, rl = result["stability"], result["segmented_oos"], result["redline"]
+    ext = result["extended_events"]
+    ev_ext = result["extended_event_result"]
+    tl_ext = result["extended_transition_lead"]
+    bw = result["blank_window"]
     hist = val["historical_baseline"]
 
     # ---- 控制台摘要 ----
@@ -81,6 +63,8 @@ def main():
           f"(提前 {tl['n_early']} / 滞后 {tl['n_late']} / 漏报 {tl['n_miss']})")
     print(f"主KPI·误报   : CON 漏报率 {_fmt(mj['con_miss_rate'], pct=True)}, "
           f"OVH 迟滞均值 {_fmt(mj['mean_ovh_lag'])} 月")
+    print(f"目标为 CON 的诊断漏报率 {_fmt(diagnostic['con_miss_rate'], pct=True)}"
+          f" ({diagnostic['n_con_missed']}/{diagnostic['n_events']})，不参与红线")
     print(f"辅KPI·交易   : 夏普 {bt['strategy_sharpe']:.3f} vs 买入持有 {bt['buy_hold_sharpe']:.3f}, "
           f"回撤 {bt['strategy_mdd']:.1%} vs {bt['buy_hold_mdd']:.1%} (附注)")
     print(f"验收红线     : {rl['verdict']}" + (f" — {'; '.join(rl['reasons'])}" if rl["reasons"] else ""))
@@ -101,8 +85,8 @@ def main():
                             name="买入持有", line=dict(color="#888", dash="dash")))
     fig.update_layout(title="辅 KPI · 交易对照 (累计净值, 非验收指标)",
                       xaxis_title="月份", yaxis_title="净值", height=420)
-    fig.write_html("report/backtest_curve.html", include_plotlyjs="cdn")
-    print("\n[OK] 回测图: report/backtest_curve.html")
+    fig.write_html(output / "backtest_curve.html", include_plotlyjs="cdn")
+    print(f"\n[OK] 回测图: {output}/backtest_curve.html")
 
     # ================= 报告 =================
     L = []
@@ -179,6 +163,12 @@ def main():
     L.append(f"\nCON 漏报率 **{_fmt(mj['con_miss_rate'], pct=True)}** ({mj['n_con_missed']}/{mj['n_events']}), "
              f"OVH 迟滞均值 {_fmt(mj['mean_ovh_lag'])} 月, 最长 {_fmt(mj['max_ovh_lag'])} 月。\n")
 
+    L.append("> 冻结验收统计所有含 CON 的非待定核心事件，包括从收缩转向过热的 `CON->OVH`。"
+             "下方诊断仅统计目标为收缩的事件，沿用相同观察窗口。")
+    L.append(f"> **目标为 CON 的诊断漏报率（不参与红线）** "
+             f"{_fmt(diagnostic['con_miss_rate'], pct=True)} "
+             f"({diagnostic['n_con_missed']}/{diagnostic['n_events']})。\n")
+
     # 4. 分段 OOS
     L.append("## 4. 严格分段 OOS (锁箱只跑一次)")
     L.append("| 段 | 区间 | 角色 | 样本量(月) | 状态切换 | 最长滞后(月) | 结论状态 |")
@@ -187,7 +177,7 @@ def main():
         L.append(f"| {r['segment']} | {r['window']} | {r['role']} | {r['n_months']} | {r['flips']} | "
                  f"{_fmt(r['max_lag_months'])} | {r['status']} |")
     L.append("\n> 规则: 严禁全样本调参。阈值/窗口只在 validation 段对比并记录改动原因; "
-             "test 段为锁箱, 本报告为首次只读运行, 之后不得回头改口径。\n")
+             "test 段为锁箱, 此处复现冻结结果，禁止回头改口径。\n")
 
     # 5. 验收红线
     L.append("## 5. 验收红线")
@@ -262,9 +252,9 @@ def main():
              "与空窗风险率/空窗切换率 (本节), 防止为降滞后放宽阈值而把空窗抖动放出来。"
              "此为 P1 验收纪律, 不回改 `rev_mom_v1` 冻结参数或红线阈值 (改进须升版)。\n")
 
-    with open("report/validation_report.md", "w", encoding="utf-8") as f:
+    with open(output / "validation_report.md", "w", encoding="utf-8") as f:
         f.write("\n".join(L))
-    print("\n[OK] 验证报告: report/validation_report.md")
+    print(f"\n[OK] 验证报告: {output}/validation_report.md")
 
 
 if __name__ == "__main__":

@@ -1,92 +1,74 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""IndustryPulse CLI 入口.
-
-串联: 数据采集 → 状态计算引擎 → 验证 → 仪表盘/报告
-
-Usage:
-    python industry_pulse.py --industry=新能源 --start=2020-01-01 --output=./report/
-"""
+"""IndustryPulse 命令行。对已有冻结库只读复现，首次建库才采集和计算。"""
 import argparse
-import os
-import sys
 from pathlib import Path
+import sqlite3
 
 import yaml
 
-# 确保可从项目根目录导入 src
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
 
 def load_config(path: str = "config.yaml") -> dict:
-    with open(path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    return yaml.safe_load(Path(path).read_text(encoding="utf-8"))
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="IndustryPulse — 行业景气度与风险状态监测仪表盘"
-    )
-    parser.add_argument("--industry", default="新能源", help="行业名称")
-    parser.add_argument("--start", default="2020-01-01", help="起始日期")
-    parser.add_argument("--end", default="2026-08-18", help="结束日期")
+    parser = argparse.ArgumentParser(description="IndustryPulse — 行业景气度与风险状态研究")
+    parser.add_argument("--industry", help="行业名称，须与配置一致")
+    parser.add_argument("--start", help="起始日期，须与配置一致")
+    parser.add_argument("--end", help="结束日期，须与配置一致")
     parser.add_argument("--config", default="config.yaml", help="配置文件路径")
-    parser.add_argument("--output", default="./report/", help="输出目录")
-    parser.add_argument(
-        "--skip-fetch", action="store_true", help="跳过数据采集(使用已缓存数据)"
-    )
-    parser.add_argument(
-        "--skip-validate", action="store_true", help="跳过验证环节"
-    )
+    parser.add_argument("--output", default="report", type=Path, help="输出目录")
+    parser.add_argument("--skip-fetch", action="store_true", help="仅使用本地数据")
+    parser.add_argument("--skip-validate", action="store_true", help="保留现有验证报告和回测图")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
-    os.makedirs(args.output, exist_ok=True)
+    data = cfg["data"]
+    for key, value in (("industry", cfg["industry"]["name"]),
+                       ("start", data["start_date"]), ("end", data["end_date"])):
+        supplied = getattr(args, key)
+        if supplied is not None and supplied != value:
+            parser.error(f"--{key} 与配置不一致，当前配置为 {value}")
+        setattr(args, key, value)
 
-    # 延迟导入, 加快 --help 响应
-    from src.data_fetcher import DataFetcher
-    from src.indicators import IndustryStateMachine
-    from src.validator import Validator
-    from src.visualizer import Visualizer
+    from build_report import write_dashboards
+    from src.db import Database
     from src.report_generator import ReportGenerator
+    from src.visualizer import Visualizer
+    from src.validator import Validator
 
     print(f"[IndustryPulse] 行业={args.industry} 区间={args.start}~{args.end}")
-
-    # ---- Phase 1: 数据采集 ----
-    if not args.skip_fetch:
-        print("[1/5] 数据采集中...")
-        fetcher = DataFetcher(cfg)
-        fetcher.run()
-        print("      数据已写入 SQLite")
-
-    # ---- Phase 2: 核心指标计算 ----
-    print("[2/5] 指标计算中 (CSAD / Phi / 健康度 / 状态机)...")
-    machine = IndustryStateMachine(cfg)
-    features = machine.run()
-    print(f"      完成, 状态序列长度={len(features)}")
-
-    # ---- Phase 3: 状态验证 ----
-    if not args.skip_validate:
-        print("[3/5] 多方法验证中 (样本外/置换/事件/回测)...")
-        validator = Validator(cfg)
-        validation_result = validator.run(features)
+    db_path = Path(data["db_path"])
+    if args.skip_fetch and not db_path.is_file():
+        parser.error(f"找不到本地数据库 {db_path}")
+    if cfg["validation"].get("baseline_only") and db_path.exists():
+        print("[归档] 只读复现已有状态，跳过采集与写库")
+        try:
+            with Database(db_path, read_only=True) as db:
+                monthly = db.load_monthly()
+                if not args.skip_validate:
+                    prices = db.load_market_prices()
+        except (sqlite3.Error, ValueError, RuntimeError) as exc:
+            parser.error(str(exc))
     else:
-        validation_result = {}
+        from src.indicators import IndustryStateMachine
 
-    # ---- Phase 4: 可视化仪表盘 ----
-    print("[4/5] 生成仪表盘...")
-    viz = Visualizer(cfg)
-    dashboard_html = viz.build_dashboard(features, validation_result, args)
-    print(f"      仪表盘: {dashboard_html}")
+        if not args.skip_fetch:
+            from src.data_fetcher import DataFetcher
 
-    # ---- Phase 5: 报告生成 ----
-    print("[5/5] 生成报告...")
-    reporter = ReportGenerator(cfg)
-    outputs = reporter.run(features, validation_result, args)
-    for name, path in outputs.items():
-        print(f"      {name}: {path}")
+            DataFetcher(cfg).run()
+        with Database(db_path) as db:
+            prices = db.load_market_prices()
+        # 状态机同时返回同名索引与 trade_date 列，验证和导出只保留列。
+        monthly = IndustryStateMachine(cfg).run(price_df=prices).reset_index(drop=True)
 
-    print("[IndustryPulse] 全部完成。")
+    result = {} if args.skip_validate else Validator(cfg).run(prices, monthly)
+    outputs = ReportGenerator(cfg).run(monthly, result, args)
+    Visualizer(cfg).build_dashboard(monthly, result, args)
+    write_dashboards(monthly, cfg, args.output)
+    print(f"[OK] 月度状态: {outputs['state_history']}")
+    print(f"[OK] 研究简报: {outputs['investment_brief']}")
 
 
 if __name__ == "__main__":

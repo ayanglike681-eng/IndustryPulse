@@ -1,19 +1,19 @@
 # IndustryPulse — 行业景气度与风险状态监测仪表盘
 
-构建可复用的行业景气度监测框架,整合市场分化度、信用环境、流动性指标,识别行业周期状态(扩张/过热/收缩/筑底),为 PE/VC 投资决策提供状态判断依据。
+本项目用市场分化度、营收动量和信用利差研究新能源行业的周期状态。当前版本 `rev_mom_v1` 已冻结为实验基线，仅供内部诊断，不对外输出 PE/VC 周期建议。
 
 ## 核心能力
 
 - **行业分化度 (CSAD)**:同行业公司收益率横截面绝对离散度,分化越大越可能处于周期拐点
 - **信用环境指数 (Phi)**:信用利差扩大 = 融资环境收紧,影响 PE/VC 募资与退出
-- **市场情绪/流动性 (VIX)**:高波动率下 IPO 窗口关闭、并购估值承压
+- **营收动量**根据营收同比增速及其变化打分，财务数据缺失时使用价格动量。VIX 未启用。
 - **行业周期四状态机**:EXPANSION / OVERHEAT / CONTRACTION / BOTTOMING
 - **多方法验证**:样本外、置换检验、事件验证、策略回测,避免单一指标误判
 - **半马尔可夫持续时间**:分析各状态历史平均持续期,判断煎熬期长度
 
 ## 目录结构与入口
 
-**唯一正门**: `industry_pulse.py` (串联全流程)。其余 `run_*.py` / `test_pipeline.py` 是分阶段脚本，供单独调试，**日常只需跑正门**。
+**主入口**为 `industry_pulse.py`。当前版本已冻结，已有归档库时只读取已保存的月度状态，更新报告文件。
 
 ```
 IndustryPulse/
@@ -28,11 +28,11 @@ IndustryPulse/
 │   ├── visualizer.py          # Plotly 核心图
 │   └── report_generator.py    # CSV + MD 报告
 ├── build_report.py            # 中英文对照仪表盘 (R09 模板, 独立产出)
-├── run_dashboard.py           # 分阶段: 状态时间轴图 + 投资简报 (调试用)
+├── run_dashboard.py           # 分阶段: 状态时间轴图 + 研究简报 (调试用)
 ├── run_validation.py          # 分阶段: 验证报告 + 回测曲线 (调试用)
 ├── test_pipeline.py           # 分阶段: 新浪源抓取管道自检 (调试用)
 ├── docs/                      # 方法学文档 (ARCHITECTURE / VALIDATION / LESSONS)
-├── data/                      # SQLite 库 + credit_spread.csv (git 忽略)
+├── data/                      # SQLite 库和行情缓存由本机保存，信用利差 CSV 纳入 Git
 ├── report/                    # 产出目录 (git 忽略)
 ├── examples/                  # 示例占位
 └── tests/                     # 单元测试
@@ -41,29 +41,36 @@ IndustryPulse/
 ## 安装
 
 ```bash
-pip install -r requirements.txt
+python3 -m pip install -r requirements.txt
 ```
 
 ## 使用
 
+在项目根目录运行归档复现。建议使用 `--skip-fetch`，缺失本地数据库时会直接报错，避免联网。
+
 ```bash
-python industry_pulse.py --industry=新能源 --start=2020-01-01 --output=./report/
+python3 industry_pulse.py --skip-fetch --output ./report
 ```
 
-输出 (均在 `report/`):
-- `industrypulse_新能源_YYYYMMDD.zh.html` / `.en.html` — 中英文对照仪表盘 (`build_report.py`)
-- `state_history.csv` — 每月状态记录
-- `validation_report.md` — 验证报告 (`run_validation.py`)
-- `investment_brief.md` — 投资建议摘要 (`run_dashboard.py`)
-- `backtest_curve.html` / `state_timeline.html` — 回测曲线 / 状态时间轴
+- `baseline_only: true` 且数据库已存在时，主入口和三个报告脚本均以只读方式打开静态快照，不重算状态、不更新原表。需要包含 `industry_state` 的完整快照。如有未合并日志，先获取已完成检查点的独立副本。
+- 首次建库时，省略 `--skip-fetch` 会联网采集并写入新库。上游可能修订数据，复现原始结果应使用原快照。
+- `--industry`、`--start`、`--end` 用于核对配置。与配置不符时退出，避免误标报告。输出目录无需尾斜杠。
+- `--skip-validate` 保留已有验证报告和回测图。双语仪表盘的验证四维仍为归档展示值，验收以验证报告为准。
 
-> 注: `run_validation.py` / `run_dashboard.py` / `build_report.py` 也可单独运行, 只刷新对应产物, 无需重新抓取数据。
+| 产物 | 单独刷新入口 |
+|---|---|
+| `state_history.csv` 月度状态 | 主入口 |
+| `industrypulse_新能源_YYYYMMDD.zh.html` 和 `.en.html` | `python3 build_report.py` |
+| `validation_report.md` 和 `backtest_curve.html` | `python3 run_validation.py` |
+| `investment_brief.md` 内部研究简报和 `state_timeline.html` | `python3 run_dashboard.py` |
+
+离线测试使用标准库 `unittest` 与临时数据库，执行 `python3 -m unittest discover -s tests -v`。手动联网自检 `test_pipeline.py` 使用内存数据库。
 
 ## 设计取舍
 
-- **固定股票池 + CSAD 去趋势**:解决成分股变动导致的跨期不可比
+- **固定股票池**使用 30 家公司快照，按当日有效收益率计算 CSAD。
 - **混频处理**:日度市场指标捕捉短期情绪,季度财务确认基本面,前向填充 + 月度聚合对齐
-- **分位数动态阈值**:基于 2020-2024 历史数据计算,配置化,避免主观拍脑袋
+- **分位数动态阈值**使用截至当月的历史数据，满 12 个月后开始计算。
 
 ## 验证框架 (rev_mom_v1)
 
@@ -78,6 +85,8 @@ python industry_pulse.py --industry=新能源 --start=2020-01-01 --output=./repo
 | 状态转移提前量 | 均值 -4.5 月 (提前 0/滞后 2/漏报 3) | 拐点提示滞后 |
 | 稳定性 (置换+持续期) | p<0.0001, 平均持续 5.71 月, 翻转率 16% | 信号非随机, 状态不抖 |
 | 单边误判率 | CON 漏报 80%, OVH 迟滞均值 2.2 月 | 误报控制不达标 |
+
+**漏报率核对**见验证报告第 3.3 节。冻结验收保留包含 `CON->OVH` 在内的 5 个事件，漏报 4 次（80%）。仅统计目标为 CON 的 4 个事件时漏报 3 次（75%），此诊断不参与红线。
 
 **辅 KPI (交易对照, 仅附注)**: 夏普 0.388 vs 买入持有 0.561; 回撤 -69.2% vs -63.7%; ±2 月事件匹配率 0%。历史价格 momentum 口径曾为回撤 -51.1% vs -61.4%、匹配率 17%, 仅作对照行。
 
@@ -105,4 +114,4 @@ python industry_pulse.py --industry=新能源 --start=2020-01-01 --output=./repo
 - **P1 阶段性结案**: 时间对齐后真实提前量 -6.5 月、CON 漏报 80%, C3v 去抢跑后 Test 空窗 25% (H3 FAIL), C4 治不了漏报 → 触发结案条件, **不升 rev_mom_v2**, 结论为「营收口径在当前数据源下不适合做高频拐点雷达」(问题在数据/信号源层, 非参数层); `rev_mom_v1` 维持实验口径基准线。
 - **P2 双轨架构 (只读, 不动 rev_mom_v1)**: 按 [docs/DUAL_TRACK.md](docs/DUAL_TRACK.md) 分账冻结 — 慢轨道 (`rev_mom_v1` 归档基线, 禁宣称提前预警) + 快轨道 A 提前预警轨 (LC0 锂电链, `p2_exog_pulse.py`: 2024-01 提前 +2 月、空窗 7%、门禁全过但 Train 仅 6 月未严格分段冻结) + 快轨道 B 同步确认轨 (SI0 光伏链, `p2_si0_probe.py`: 自身 q10 预注册阈值 T3=-0.214/T1=-0.116 仅 Train+Val、空窗 0%、翻转 9%, 噪声侧全过而提前量降为诊断项; 禁抄 LC0 阈值、不与 LC0 合成)。两源缓存于 `data/exog/` 与主库隔离, 写死三条防升版护栏 (角色不同门禁不同 / 禁止默认合成 / 分账冻结≠升版放行), `promoted=false` 不升 `exog_v1`/`pulse_v2`; 敏感性封口 `p2_lc0_sensitivity.py --save` 把 LC0 换成与 SI0 同构的 q10 预注册规则即翻车 2 项门禁 (空窗 7%→14%、提前量 +2→0 月), 证明单链过拟合风险、不标可升版候选, 见 `report/p2_exog_pulse.md`、`report/p2_si0_probe.md`、`report/p2_lc0_sensitivity.md`。`config.yaml` 另含 `disclosure_alignment` 可用时点规范。
 - **数据区间**: `config.yaml` 的 `end_date` 决定采集终点; SQLite 在 `data/` (git 忽略), 换机器需重新采集或拷贝库文件。
-- **重跑顺序**: 改引擎 → `industry_pulse.py` 全流程; 只改验证 → `python run_validation.py`; 只改展示 → `python build_report.py` / `python run_dashboard.py`。
+- **归档复现**使用 `python3 industry_pulse.py --skip-fetch`。引擎改动需在独立版本和独立数据库中验证。

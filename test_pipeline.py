@@ -15,13 +15,13 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from src.data_fetcher import DataFetcher
 from src.indicators import calculate_csad
-from src.db import Database
 
 
 def main():
     cfg = yaml.safe_load(open("config.yaml", encoding="utf-8"))
+    from src.data_fetcher import DataFetcher
+    cfg["data"]["db_path"] = ":memory:"
     fetcher = DataFetcher(cfg)
     stock_list = ["sz300750", "sh600438", "sh601012"]  # 先测 3 家
 

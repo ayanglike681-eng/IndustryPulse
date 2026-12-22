@@ -7,9 +7,9 @@
   symbol 格式: sz300750 / sh600519 (固定股票池, 保证 CSAD 跨期可比)
 
 数据需求:
-    个股行情  收盘价/成交量/流通股本   日度  ← 新浪源
-    信用环境  BAA-AAA 信用利差 (Phi)   日度  ← 手动 CSV (FRED/中债)
-    财务数据  营收/净利润/ROE/资本开支  季度  ← 稍后换源探测
+    个股行情  收盘价/成交量/流通股本   日度  ← 新浪源 stock_zh_a_daily
+    信用环境  AAA中票-国债 信用利差(Phi) 日度  ← data/credit_spread.csv (中债)
+    财务数据  营收/净利润/ROE/毛利率    季度  ← 同花顺 stock_financial_abstract_ths
 """
 import time
 import numpy as np
@@ -124,10 +124,11 @@ class DataFetcher:
         if not phi.empty:
             out = phi.rename(columns={"trade_date": "date"})
             out["date"] = out["date"].dt.strftime("%Y-%m-%d")
-            out["vix"] = None  # TODO: A股波动率代理
-            self.db.upsert_df(out[["date", "phi", "vix"]].rename(
+            # VIX 悬空引用已清理: macro_daily.vix 长期为 None 且不参与打分,
+            # 不再写 None 占位; 表列保留仅为兼容旧 schema, 不改数据库原表.
+            self.db.upsert_df(out[["date", "phi"]].rename(
                 columns={"phi": "credit_spread"}), "macro_daily")
-        return pd.DataFrame(columns=["date", "credit_spread", "vix"])
+        return pd.DataFrame(columns=["date", "credit_spread"])
 
     # ---- 财务数据 (同花顺源 stock_financial_abstract_ths) ----
     @staticmethod

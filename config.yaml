@@ -60,10 +60,12 @@ indicators:
     window: 20          # 滚动窗口 (交易日)
     detrend: true       # 对 CSAD 做行业均值去趋势 (CSAD / 历史均值)
   phi:
-    source: "credit_spread"   # credit_spread = 中债 AA-AAA 利差
-    # Phi_t = BAA_yield - AAA_yield (海外) 或 AA-AAA 利差 (国内)
+    source: "credit_spread"   # 来自 data/credit_spread.csv 的 phi 列
+    # 当前口径: AAA 中短期票据 10Y - 国债 10Y (中债), 见 docs/LESSONS.md
+    # 海外对应口径: BAA_yield - AAA_yield (FRED)
   vix:
-    proxy: "ivix"      # A股波动率代理指标
+    proxy: "ivix"      # [未启用] A股波动率代理占位
+    enabled: false     # 语义诚实: macro_daily.vix 长期为 None, 不参与任何打分, 仅保留字段兼容
 
 # ========== 健康度打分 (三维度, 每维 -1/0/+1) ==========
 health_score:
@@ -76,6 +78,8 @@ health_score:
   credit_score:      # Phi 分位数: 宽松=+1, 紧缩=-1
     tight_quantile: 0.80
     loose_quantile: 0.20
+    # 已知语义偏差 (P1 诊断): Phi 单调下行 → expanding 分位下 credit=-1 为 0 月,
+    # 单边托底 +1 占 49/80 月. rev_mom_v1 冻结不改; 快轨道按"变化斜率"另算, 不沿用此单边档.
   # 综合健康度范围: -3 (最差) ~ +3 (最好)
   # 注: 分位数基于 2020-2024 历史数据计算
 
@@ -98,3 +102,159 @@ state_machine:
   semi_markov:
     duration_model: "weibull"   # 停留时间分布
     min_state_hold: 3          # 最小状态保持期 (月), 防抖动
+
+# ========== 验证协议 (P0 冻结口径 + 严格分段 OOS) ==========
+# 北极星: PE/VC 周期雷达 (描述现在处于什么周期), 择时收益仅作辅 KPI 附注.
+validation:
+  spec_version: "rev_mom_v1"     # 口径版本号; 任何口径变更必须升版
+  frozen_at: "2026-12-19"
+  status: "实验口径"              # 红线触发后冻结为实验口径, 不回改此版本
+  status_decided_at: "2026-12-22"
+  baseline_only: true            # 归档为基准线, 仅用于内部诊断
+  external_use: "不对外输出 PE/VC 周期建议"
+  exit_criteria:                 # 退出实验口径 → 决策口径的准入条件 (须在新版本上达成)
+    - "连续 CON 漏报 < 2 次"
+    - "转移提前量不再系统性负偏 (均值 >= 0 或提前事件数 >= 滞后事件数)"
+    - "在升版口径上重跑锁箱段并复验, 不得回改 rev_mom_v1"
+  frozen_rules:                  # 冻结的口径元信息 (改任一项需升版)
+    stock_pool: "config.yaml industry.stock_pool (30 家固定快照)"
+    momentum: "营收增速二阶导 (同花顺季报), 缺失降级价格二阶导"
+    mixing: "日度 resample('ME') + ffill(limit=2); 季度财务前向填充"
+    quantile: "expanding, min_periods=12"
+    data_window: "2020-01-01 ~ 2026-08-18"
+    state_hold: "min_state_hold=3 月 (半马尔可夫防抖)"
+  # 严格分段 OOS: 严禁全样本调参. Test 段只跑一次, 跑后不得回头改口径.
+  segments:
+    train:      {start: "2020-01", end: "2023-12", role: "校准段: 确认状态映射与基线参数"}
+    validation: {start: "2024-01", end: "2025-06", role: "调参段: 仅在此对比阈值/窗口, 记录改动原因"}
+    test:       {start: "2025-07", end: "2026-08", role: "锁箱段: 只跑一次, 对外可信样本外结论"}
+  # 验收红线: 锁箱段触发任一条件 → 标记为"实验口径"而非"决策口径"
+  redlines:
+    max_consecutive_miss: 2      # 连续误判事件数上限
+    max_flip_rate: 0.25          # 高频翻转: 状态切换次数/月数 上限
+    min_regime_months: 3         # regime 最短持续月数 (低于此视为抖动)
+  # 历史价格 momentum 口径基线 (仅作对照行, 非当前验收值)
+  historical_baseline:
+    version: "price_mom_v0 (已废弃)"
+    event_match_rate: 0.17
+    sharpe: {strategy: 0.438, buy_hold: 0.561}
+    max_drawdown: {strategy: -0.511, buy_hold: -0.614}
+    downside_edge: true
+  # 事件锚点清单 (单一数据源; 扩充评估集 ≠ 改状态机口径, 红线判定仍只用 core)
+  # tier: core=原极端事件, 参与 rev_mom_v1 红线判定; extended=内生指标拐点对照(同源循环, 仅内部自洽体检, 不参与红线)
+  # kind: extreme=单一极端事件; fundamental=营收/分化/信用等客观基本面拐点(与状态机输入同源)
+  events:
+    # ---- core: 原始极端事件 (冻结基线, 不动) ----
+    - {date: "2021-09", event: "宁德时代见顶, 新能源泡沫破裂", expected: "OVH->CON", tier: core, kind: extreme}
+    - {date: "2022-04", event: "上海疫情, 供应链中断", expected: "CON", tier: core, kind: extreme}
+    - {date: "2022-11", event: "疫情放开, 市场反弹", expected: "CON->OVH", tier: core, kind: extreme}
+    - {date: "2023-04", event: "光伏产能过剩暴露", expected: "OVH->CON", tier: core, kind: extreme}
+    - {date: "2024-01", event: "碳酸锂价格暴跌", expected: "CON", tier: core, kind: extreme}
+    - {date: "2025-11", event: "模型 EXPANSION (待样本外验证)", expected: "EXP?", tier: core, kind: pending}
+    # ---- extended: 内生指标拐点对照 (项目自身财务/信用数据, 同源循环, 补齐 Test 段, 仅自洽体检) ----
+    - {date: "2024-03", event: "行业营收增速由正转负 (+10.4%→-16.7%), 基本面进入收缩", expected: "CON", tier: extended, kind: fundamental}
+    - {date: "2025-03", event: "行业营收增速由负转正 (-15.9%→+7.1%), 基本面筑底回升", expected: "OVH", tier: extended, kind: fundamental}
+    - {date: "2025-09", event: "CSAD 高位 (0.0288) + 信用利差走阔 (φ=0.648), 分化与融资双紧 [Test]", expected: "CON", tier: extended, kind: fundamental}
+    - {date: "2026-03", event: "行业营收增速加速 (+9.0%→+25.3%), 基本面确认扩张 [Test]", expected: "EXP", tier: extended, kind: fundamental}
+  # 空窗误报记账: 无事件锚点覆盖月份里的状态机独走行为, 避免 Test 段成盲区
+  blank_window:
+    window_months: 2            # 事件 ±N 月视为"锚点覆盖期", 其余为空窗期
+    risk_state: "CONTRACTION"   # 空窗内出现该状态计为"空窗误报"(悲观/风险提示无锚点支撑)
+
+# ========== 披露日 / 可用时点对齐规范 (P2 止血, 独立于 rev_mom_v1) ==========
+# 背景: financials 表仅有 report_date (报告期末月末), 无 disclosure_date (公告披露日).
+# rev_mom_v1 冻结沿用 report_date 当期落月 (含约 1 月 look-ahead, 仅内部归档/回溯对照, 禁止对外).
+# 本规范给出"保守可用月映射", 供未来升版口径使用; 不回改 rev_mom_v1 主引擎与数据库原表.
+disclosure_alignment:
+  applied_to: "仅升版口径 (exog_v1 / pulse_v2); rev_mom_v1 保持 report_date 当期"
+  # 法定披露截止月 (保守可用月, 该月起市场才可能合法看到该报告期数据)
+  # A股: Q1(03-31)→4月底, Q2(06-30)→8月底, Q3(09-30)→10月底, Q4(12-31)→次年4月底
+  statutory_available_month:
+    3:  "当年-04"
+    6:  "当年-08"
+    9:  "当年-10"
+    12: "次年-04"
+  # 保守单变量近似: 报告期 +1 月 (p1_time_alignment.py L1 口径, 干净去抢跑)
+  conservative_lag_months: 1
+  # 财报同月合并处理: 若多个报告期落到同一可用月, 取最新报告期 (不 resample.last 丢季)
+  same_month_policy: "取最新报告期, 不合并"
+  ffill_inertia_note: "季度 ffill 惯性属数据频率固有属性, 单独按数据年龄记账, 不混入特征实验"
+
+# ========== 双轨架构 (慢轨道归档基线 + 快轨道按角色分账) ==========
+# 北极星不变: PE/VC 周期雷达. 按角色分账冻结结构, 禁止单轨硬扛与跨链默认合成.
+# 冻结于 2026-12-22: 协议结构冻结 != 升版放行, promoted 保持 false.
+dual_track:
+  protocol_status: "分账冻结 (内部研究口径, 非对外决策口径)"
+  frozen_at: "2026-12-22"
+  # 三条防升版护栏 (写死; 改任一条须显式升版并留痕)
+  guardrails:
+    - "角色不同门禁不同: 提前量>0 仅作提前预警轨放行条件; 同步确认轨不硬卡提前量, 改卡空窗误报/翻转率/跨链不串扰"
+    - "禁止默认合成: 跨链仅做并列看板或链内归因, 除非独立样本证明加权不稀释提前量, 否则不进主状态机"
+    - "分账冻结 != 升版放行: 分账冻结与角色门禁改写均属协议结构化, 不构成升版; 只要 LC0 短样本缺陷未解、多链合成未获独立样本证实, promoted=false 保持"
+  # 慢轨道: 内部归档/回溯基线 (账面现状), 允许滞后, 禁止对外宣称提前预警
+  slow_track:
+    source: "rev_mom_v1 (营收/财务口径, 冻结为内部归档/回溯对照基线)"
+    role: "内部归档/回溯基线 · 回答'现在账面处于什么阶段'"
+    allows_lag: true
+    early_warning_claim: false
+    external_use: "禁止作为拐点预警或对外周期结论"
+    promoted: false
+  # 快轨道 A · 提前预警轨 (LC0 锂电链): 有提前量, 但样本短、Train 仅 6 月
+  fast_track:
+    role: "提前预警轨 · 单独输出预警级别/拐点概率"
+    chain: "锂电链"
+    primary_source: "LC0 碳酸锂连续期货价 (广期所, 日度, 2023-07 起)"
+    aux_signal: "CSAD 离散度变化率 (已有, 非财报同源)"
+    available_timestamp: "交易日收盘后可用 (T+0 15:00), 无财报披露滞后"
+    sample_boundary: "与慢轨道重叠 37 月; Train 仅 6 月; 覆盖内 core 事件仅 1 个 (2024-01)"
+    # 独立门禁: 提前预警轨须全部通过才可考虑升版 exog_v1 / pulse_v2
+    gates:
+      max_blank_false_alarm_rate: 0.08   # 空窗误报率 <= 8% (不劣于慢轨道基线)
+      min_state_hold_months: 2           # 最小驻留 >= 2 月 (防高频抖动)
+      max_flip_rate: 0.25                # 翻转率 < 25%
+      lockbox_readonly_test: true        # Test 段一次性只读核对, 严禁拿锁箱选参
+      core_external_intact: true         # core 外部事件表现不变形
+      require_positive_core_lead: true   # 提前预警轨专属: core 提前量 > 0
+    promoted: false                      # 短样本缺陷未解, 不升版
+    version_target: "exog_v1 或 pulse_v2 (待严格分段参数冻结后再定)"
+  # 快轨道 B · 同步/滞后确认轨 (SI0 光伏链): 噪声极低/空窗 0%, 但不承担提前量
+  confirm_track:
+    role: "同步/滞后确认轨 · 光伏链风险确认, 不宣称提前预警"
+    chain: "光伏链"
+    primary_source: "SI0 工业硅连续期货价 (广期所, 日度, 2022-12 起)"
+    cache: "data/exog/si0_daily.csv"
+    available_timestamp: "交易日收盘后可用 (T+0 15:00), 无财报披露滞后"
+    sample_boundary: "与慢轨道重叠 44 月 (Train 13 / Val 18 / Test 14); 覆盖内 core 极端事件 2 个"
+    # 预注册阈值: 仅用 Train+Validation 段 q10 定, 阶段性参数, 非最终冻结
+    threshold_registration:
+      status: "阶段性参数 (仅 Train+Validation 预注册, 非最终冻结)"
+      rule: "q10(ret3 | Train+Validation), q10(ret1 | Train+Validation)"
+      q_level: 0.10
+      t3: -0.214
+      t1: -0.116
+      calibration_n: 28                  # ret3 有效月数
+      test_used: false                   # Test 段仅一次性只读复测, 未参与选参
+      note: "禁抄 LC0 阈值 (LC0 阈值套 SI0 仅 1 触发月, 近乎失效); 无网格寻优、不按门禁反推"
+    # 同步确认轨独立门禁: 不硬卡提前量>0, 改卡噪声侧 + 跨链不串扰
+    gates:
+      max_blank_false_alarm_rate: 0.08
+      max_test_blank_false_alarm_rate: 0.08
+      min_state_hold_months: 2
+      max_flip_rate: 0.25
+      cross_chain_no_crosstalk: true     # 不串扰 LC0 锂电链提前预警轨
+      lockbox_readonly_test: true
+    # 提前量仅作诊断观察项, 不作放行条件
+    lead_diagnostic:
+      "2023-04": -1                      # 滞后确认; 可能盘面定价偏晚或事件窗口偏早, 且对 q10 边界敏感
+      "2024-01": null                    # 漏报; 属锂电链跨链事件, 非光伏链本链
+    promoted: false
+    version_target: "exog_v1 或 pulse_v2 (待多链合成不稀释提前量获独立样本证实后再定)"
+  # 跨链合成策略 (护栏 2)
+  combination:
+    default: "禁止默认合成"
+    allowed_forms: ["并列看板", "链内归因"]
+    condition_for_weighting: "须有独立样本证明加权不稀释提前预警轨的提前量"
+    in_main_state_machine: false
+  # 远期观察位: 起点过晚, 暂不参与协议门禁
+  watchlist:
+    - "PS0 多晶硅 (2024-12 起, 历史过短, 仅远期观察)"

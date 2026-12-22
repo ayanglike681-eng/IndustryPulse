@@ -4,7 +4,7 @@
 表结构:
     daily_prices   (date, code, close, volume, market_cap)
     financials     (report_date, code, revenue, revenue_growth, net_profit, gross_margin, roe, capex)
-    macro_daily    (date, credit_spread, vix)        -- 信用利差 / 波动率
+    macro_daily    (date, credit_spread, vix)        -- 信用利差; vix 列已弃用(长期 None, 不参与打分), 保留仅为兼容旧 schema
     industry_state (date, csad, phi, health_score, state)  -- 计算产物
 """
 import sqlite3

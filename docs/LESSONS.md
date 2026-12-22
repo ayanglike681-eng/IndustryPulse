@@ -73,9 +73,9 @@
 - 固定股票池 (30 家锁定) + skipna 保留停牌日
 
 ### 财务季度 vs 行情日度 频率不匹配
-- 当前 momentum 用价格二阶导替代营收增速 (财务接口未通)
-- 状态以月度为单位, 日度数据 resample 聚合
-- 待补: 财务接口探测 (新浪/同花顺), momentum 增强为营收趋势
+- 已接入同花顺 `stock_financial_abstract_ths`, momentum 优先营收增速二阶导 (基本面领先)
+- 财务缺失时降级为价格二阶导, `momentum_source` 列记录实际来源
+- 状态以月度为单位, 日度数据 resample 聚合; 季度财务前向填充对齐
 
 ### 状态阈值主观性
 - 滚动分位数 (expanding min_periods=12) 动态计算, 消 look-ahead

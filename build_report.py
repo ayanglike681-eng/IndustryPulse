@@ -35,13 +35,19 @@ def load_monthly():
     return IndustryStateMachine(cfg).run(price_df=prices), cfg
 
 
-def build_data(monthly):
+def build_data(monthly, cfg=None):
     vc = monthly["state"].value_counts()
     n = len(monthly)
     stats = calculate_state_duration_stats(monthly)
     states = ["EXPANSION", "OVERHEAT", "CONTRACTION", "BOTTOMING"]
     cur = monthly.iloc[-1]
+    val = (cfg or {}).get("validation", {})
+    spec = val.get("spec_version", "rev_mom_v1")
+    status = val.get("status", "实验口径")
     return {
+        "spec": spec,
+        "status": status,
+        "badge": f"口径: {spec} ({status}) · 信息图不参与验收",
         "n": n,
         "health": [round(float(v), 2) for v in monthly["health_score"].tolist()],
         "dates": [d.strftime("%y/%m") for d in monthly["trade_date"]],
@@ -55,32 +61,49 @@ def build_data(monthly):
     }
 
 
-# 验证四维可信度 (0-100, 各独立, 来自 Phase3 验证结论)
+# 验证四维可信度 (0-100, 经验打分, 非精确测量)
+# 单一数据源: 修改需同步 docs/VALIDATION.md
+# 注: 当前为营收 momentum 口径, 回撤优势已消失, 故不再显示 "RISK AVOIDED 83%"
 VALIDATION = [
-    ["PERMUTATION P<0.0001", 100],   # 置换检验: 真实 CSAD regime 3.66月 vs 随机 2.00月
-    ["RISK AVOIDED 83%", 83],        # 回测: 策略回撤 51.1% vs 买入持有 61.4%
-    ["DIRECTION MATCH 40%", 40],     # 事件验证: ±2月窗口方向一致率
-    ["OUT-OF-SAMPLE 30%", 30],       # 样本外: 早期滚动窗口阈值不稳
+    ["PERMUTATION P<0.0001", 100],   # 置换检验: CSAD regime 3.66月 vs 随机 2.00月, 信号非噪音
+    ["DIRECTION MATCH 0%", 0],       # 事件验证: 当前实测 ±2月窗口匹配率 0% (0/3/2)
+    ["NO DOWNSIDE EDGE", 0],         # 回测: 当前回撤 -69.2% > 买入持有 -63.7%, 无下行优势
+    ["OUT-OF-SAMPLE PENDING", 20],   # 样本外: 尚未做严格分段验证
 ]
 
-KPI = {
-    "zh": [
-        ["当前状态", "EXPANSION 扩张期", "EXP", 0.85],
-        ["健康度指数", "三维度打分 momentum+dispersion+credit", "+3", 1.0],
-        ["行业分化度", "CSAD 横截面绝对离散度", "0.0087", 0.3],
-        ["营收增速", "行业等权最新季报同比", "+44%", 0.88],
-        ["状态持续", "当前 regime 已持续月数", "6月", 0.66],
-        ["置换显著性", "CSAD 信号非随机噪音", "p<0.0001", 1.0],
-    ],
-    "en": [
-        ["Current state", "EXPANSION cycle", "EXP", 0.85],
-        ["Health index", "momentum + dispersion + credit", "+3", 1.0],
-        ["Dispersion", "CSAD cross-sectional abs. deviation", "0.0087", 0.3],
-        ["Revenue growth", "equal-weight latest quarterly YoY", "+44%", 0.88],
-        ["State duration", "current regime months", "6mo", 0.66],
-        ["Permutation sig.", "CSAD signal non-random", "p<0.0001", 1.0],
-    ],
+# 状态显示名 (缩写 / 中文 / 英文)
+STATE_LABEL = {
+    "EXPANSION":   ("EXP", "扩张期", "Expansion"),
+    "OVERHEAT":    ("OVH", "过热期", "Overheat"),
+    "CONTRACTION": ("CON", "收缩期", "Contraction"),
+    "BOTTOMING":   ("BTM", "筑底期", "Bottoming"),
 }
+
+
+def build_kpi(lang, d):
+    """KPI 卡: 状态/健康度/CSAD/持续期从 d 实时生成, 验证结论用常驻数字."""
+    st = d["cur_state"]
+    abbr, zh_name, en_name = STATE_LABEL.get(st, (st[:3], st, st))
+    health = f"{d['cur_health']:+d}" if d["cur_health"] != 0 else "0"
+    csad = f"{d['cur_csad']:.4f}"
+    hold = d["cur_hold"]
+    if lang == "zh":
+        return [
+            ["当前状态", f"{st} {zh_name}", abbr, 0.85],
+            ["健康度指数", "三维度打分 momentum+dispersion+credit", health, 1.0],
+            ["行业分化度", "CSAD 横截面绝对离散度", csad, 0.3],
+            ["营收增速", "行业等权最新季报同比 (同花顺)", "+44%", 0.88],
+            ["状态持续", f"截至 {d['cur_month']}", f"{hold}月", min(hold / 9, 1.0)],
+            ["置换显著性", "CSAD 信号非随机噪音", "p<0.0001", 1.0],
+        ]
+    return [
+        ["Current state", f"{st} · {en_name}", abbr, 0.85],
+        ["Health index", "momentum + dispersion + credit", health, 1.0],
+        ["Dispersion", "CSAD cross-sectional abs. deviation", csad, 0.3],
+        ["Revenue growth", "equal-weight latest quarterly YoY (THS)", "+44%", 0.88],
+        ["State duration", f"as of {d['cur_month']}", f"{hold}mo", min(hold / 9, 1.0)],
+        ["Permutation sig.", "CSAD signal non-random", "p<0.0001", 1.0],
+    ]
 
 TEXT = {
     "zh": {
@@ -179,13 +202,13 @@ def render(lang, d):
         .replace("__CELL_C_SRC__", t["cell_c_src"])
         .replace("__CELL_D_CLAIM__", t["cell_d_claim"])
         .replace("__CELL_D_MICRO__", t["cell_d_micro"])
-        .replace("__CELL_D_SRC__", t["cell_d_src"])
+        .replace("__CELL_D_SRC__", t["cell_d_src"] + " · " + d["badge"])
         .replace("__RAIL_H2__", t["rail_h2"])
         .replace("__RAIL_INTRO__", t["rail_intro"])
         .replace("__LEGEND_ITEMS__", legend_items)
-        .replace("__KPI_JSON__", json.dumps(KPI[lang]))
+        .replace("__KPI_JSON__", json.dumps(build_kpi(lang, d)))
         .replace("__WARN__", t["warn"])
-        .replace("__WARN_S__", t["warn_s"])
+        .replace("__WARN_S__", t["warn_s"] + f" · 口径 {d['spec']} ({d['status']}, 仅内部诊断)")
         .replace("__SRC__", t["src"])
         .replace("__LOGO__", t["logo"])
         .replace("__HEALTH_JSON__", json.dumps(d["health"]))
@@ -493,10 +516,10 @@ def main():
     print("=" * 60)
     print("Lieflat R09 报告生成 (中英文对照, Porcelain 色系)")
     print("=" * 60)
-    monthly, _ = load_monthly()
+    monthly, cfg = load_monthly()
     print(f"月度状态数: {len(monthly)}")
-    d = build_data(monthly)
-    print(f"当前: {d['cur_state']} 健康度 {d['cur_health']} ({d['cur_month']})")
+    d = build_data(monthly, cfg)
+    print(f"当前: {d['cur_state']} 健康度 {d['cur_health']} ({d['cur_month']}) · {d['badge']}")
 
     for lang in ["zh", "en"]:
         html = render(lang, d)

@@ -56,7 +56,10 @@ def generate_investment_brief(df_monthly: pd.DataFrame, stats: dict) -> str:
         brief += "行业处于收缩期，情绪低迷。建议观望或寻找困境反转标的，等待筑底信号。"
     else:
         brief += "行业处于筑底期，情绪边际改善。可考虑左侧布局，但需确认信用环境同步宽松。"
-    brief += "\n\n## 风险提示\n- 健康度基于历史分位数动态计算，勿外推至极端 regime\n- Phi 信用环境暂为占位，补真实利差后需复核\n"
+    brief += ("\n\n## 风险提示\n"
+              "- 健康度基于滚动历史分位数动态计算，勿外推至极端 regime\n"
+              "- 状态机是周期描述工具，对事件时点预测力弱 (事件匹配率约 17%)\n"
+              "- 信用利差用 AAA 中票-国债代理，未覆盖高收益债利差\n")
     return brief
 
 
